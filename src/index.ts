@@ -1,6 +1,7 @@
 import express from 'express';
 import { initTables } from './config/database';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { apiCallLogger } from './middleware/apiCallLogger';
 import { logger } from './utils/logger';
 import accessRoutes from './modules/access/access.routes';
 import queueRoutes from './modules/queue/queue.routes';
@@ -25,6 +26,8 @@ app.use((req, _res, next) => {
   });
   next();
 });
+
+app.use(apiCallLogger);
 
 app.get('/health', (_req, res) => {
   res.status(200).json({

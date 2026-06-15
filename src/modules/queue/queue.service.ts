@@ -3,13 +3,13 @@ import { db } from '../../config/database';
 import { AppError } from '../../middleware/errorHandler';
 import { logger } from '../../utils/logger';
 import { calculateWaitTime } from '../../utils/queueCalculator';
+import { notifyOrderCalled, notifyQueueUpdated, notifyOrderExpired, notifyAlmostThere, notifyOrderCancelled } from '../../utils/businessCallback';
+import { updateDailyStats } from '../../modules/operation/operation.service';
 import queueModel, { QueueEntry as DbQueueEntry } from '../../models/QueueModel';
 import orderModel, { Order as DbOrder } from '../../models/OrderModel';
 import storeModel, { Store as DbStore } from '../../models/StoreModel';
-import notificationModel from '../../models/NotificationModel';
 import queueOperationLogModel from '../../models/QueueOperationLogModel';
 import type { QueueEntryResponse, QueueStatusResponse } from '../../types';
-import axios from 'axios';
 
 const CALL_TIMEOUT_MINUTES = 15;
 
@@ -26,6 +26,7 @@ interface Store extends DbStore {
 }
 
 let findWaitingByStoreStmt: Database.Statement | null = null;
+let findWaitingByStorePriorityStmt: Database.Statement | null = null;
 let findByOrderIdStmt: Database.Statement | null = null;
 let findFirstWaitingStmt: Database.Statement | null = null;
 let countWaitingByStoreStmt: Database.Statement | null = null;
@@ -38,10 +39,21 @@ function getFindWaitingByStoreStmt(): Database.Statement {
     findWaitingByStoreStmt = db.prepare(`
       SELECT * FROM queue_entries 
       WHERE store_id = ? AND status = 'waiting'
-      ORDER BY priority DESC, created_at ASC
+      ORDER BY position ASC
     `);
   }
   return findWaitingByStoreStmt;
+}
+
+function getFindWaitingByStorePriorityStmt(): Database.Statement {
+  if (!findWaitingByStorePriorityStmt) {
+    findWaitingByStorePriorityStmt = db.prepare(`
+      SELECT * FROM queue_entries 
+      WHERE store_id = ? AND status = 'waiting'
+      ORDER BY priority DESC, created_at ASC
+    `);
+  }
+  return findWaitingByStorePriorityStmt;
 }
 
 function getFindByOrderIdStmt(): Database.Statement {
@@ -58,7 +70,7 @@ function getFindFirstWaitingStmt(): Database.Statement {
     findFirstWaitingStmt = db.prepare(`
       SELECT * FROM queue_entries 
       WHERE store_id = ? AND status = 'waiting'
-      ORDER BY priority DESC, created_at ASC
+      ORDER BY position ASC
       LIMIT 1
     `);
   }
@@ -123,32 +135,6 @@ function toQueueEntryResponse(entry: DbQueueEntry): QueueEntryResponse {
   };
 }
 
-async function sendNotification(orderId: number, type: string, content: string, recipient?: string, storeId?: number): Promise<void> {
-  try {
-    notificationModel.create({
-      store_id: storeId ?? null,
-      order_id: orderId,
-      type,
-      channel: 'in_app',
-      content,
-      recipient: recipient || undefined,
-      status: 'sent',
-    });
-    logger.info('通知已发送', { orderId, type, content });
-  } catch (err) {
-    logger.error('发送通知失败', { orderId, type, error: err });
-  }
-}
-
-async function triggerCallback(callbackUrl: string, payload: Record<string, unknown>): Promise<void> {
-  try {
-    await axios.post(callbackUrl, payload, { timeout: 5000 });
-    logger.info('回调已触发', { callbackUrl, payload });
-  } catch (err) {
-    logger.error('触发回调失败', { callbackUrl, error: err });
-  }
-}
-
 function addToQueue(storeId: number, orderId: number, priority: number): QueueEntry {
   const store = storeModel.findById(storeId);
   if (!store) {
@@ -165,10 +151,10 @@ function addToQueue(storeId: number, orderId: number, priority: number): QueueEn
     throw new AppError(400, '订单已在队列中', 'ORDER_ALREADY_IN_QUEUE');
   }
 
-  const waitingEntries = getFindWaitingByStoreStmt().all(storeId) as DbQueueEntry[];
+  const waitingEntriesByPriority = getFindWaitingByStorePriorityStmt().all(storeId) as DbQueueEntry[];
   
   let insertPosition = 1;
-  for (const entry of waitingEntries) {
+  for (const entry of waitingEntriesByPriority) {
     const entryPriority = entry.priority ?? 0;
     if (priority > entryPriority) {
       break;
@@ -178,7 +164,7 @@ function addToQueue(storeId: number, orderId: number, priority: number): QueueEn
 
   const priorityValue = priority >= 2 ? 2 : priority <= 0 ? 0 : priority;
 
-  const newEntry = queueModel.create({
+  queueModel.create({
     store_id: storeId,
     order_id: orderId,
     pickup_number: order.pickup_number || `A${Date.now()}`,
@@ -187,29 +173,16 @@ function addToQueue(storeId: number, orderId: number, priority: number): QueueEn
     status: 'waiting',
   }) as QueueEntry;
 
-  orderModel.update(orderId, {
-    status: 'queued',
-    queue_position: insertPosition,
-  });
-
   updatePositions(storeId);
 
-  sendNotification(
-    orderId,
-    'queue_updated',
-    `您已加入排队，当前位置：${insertPosition}`,
-    order.customer_phone,
-    storeId
-  );
+  const newEntry = getFindByOrderIdStmt().get(orderId) as QueueEntry;
 
-  if (order.callback_url) {
-    triggerCallback(order.callback_url, {
-      orderId,
-      status: 'queued',
-      position: insertPosition,
-      event: 'queue_updated',
-    });
-  }
+  orderModel.update(orderId, {
+    status: 'queued',
+    queue_position: newEntry.position,
+  });
+
+  notifyQueueUpdated(orderId, newEntry.position);
 
   return newEntry;
 }
@@ -243,23 +216,7 @@ function callNext(storeId: number): QueueEntry | null {
 
   const order = orderModel.findById(entry.order_id) as Order;
 
-  sendNotification(
-    entry.order_id,
-    'your_turn',
-    `请取餐！您的取餐号：${entry.pickup_number}`,
-    order?.customer_phone,
-    storeId
-  );
-
-  if (order?.callback_url) {
-    triggerCallback(order.callback_url, {
-      orderId: entry.order_id,
-      status: 'called',
-      pickupNumber: entry.pickup_number,
-      calledAt,
-      event: 'your_turn',
-    });
-  }
+  notifyOrderCalled(entry.order_id);
 
   updatePositions(storeId);
 
@@ -283,14 +240,7 @@ function removeFromQueue(orderId: number): boolean {
 
   updatePositions(storeId);
 
-  const order = orderModel.findById(orderId);
-  if (order?.callback_url) {
-    triggerCallback(order.callback_url, {
-      orderId,
-      status: 'cancelled',
-      event: 'cancelled',
-    });
-  }
+  notifyOrderCancelled(orderId, '订单已从队列中移除');
 
   return true;
 }
@@ -323,48 +273,13 @@ function setStorePause(storeId: number, paused: boolean, reason?: string): Store
     const waitingEntries = getFindWaitingByStoreStmt().all(storeId) as QueueEntry[];
     
     for (const entry of waitingEntries) {
-      const order = orderModel.findById(entry.order_id);
-      
-      sendNotification(
-        entry.order_id,
-        'rescheduled',
-        `门店暂时暂停服务${reason ? `：${reason}` : ''}，请稍后等待通知`,
-        order?.customer_phone,
-        storeId
-      );
-
-      if (order?.callback_url) {
-        triggerCallback(order.callback_url, {
-          orderId: entry.order_id,
-          status: 'queued',
-          storeStatus: 'paused',
-          reason,
-          event: 'store_paused',
-        });
-      }
+      notifyQueueUpdated(entry.order_id, entry.position);
     }
   } else {
     const waitingEntries = getFindWaitingByStoreStmt().all(storeId) as QueueEntry[];
     
     for (const entry of waitingEntries) {
-      const order = orderModel.findById(entry.order_id);
-      
-      sendNotification(
-        entry.order_id,
-        'queue_updated',
-        '门店已恢复服务，正在继续处理订单',
-        order?.customer_phone,
-        storeId
-      );
-
-      if (order?.callback_url) {
-        triggerCallback(order.callback_url, {
-          orderId: entry.order_id,
-          status: 'queued',
-          storeStatus: 'open',
-          event: 'store_resumed',
-        });
-      }
+      notifyQueueUpdated(entry.order_id, entry.position);
     }
   }
 
@@ -375,6 +290,8 @@ function processTimeouts(): number {
   const expiredEntries = getFindExpiredCalledStmt().all(CALL_TIMEOUT_MINUTES) as QueueEntry[];
   const expiredAt = new Date().toISOString();
 
+  const today = new Date().toISOString().split('T')[0];
+  
   for (const entry of expiredEntries) {
     queueModel.remove(entry.id!);
 
@@ -383,25 +300,13 @@ function processTimeouts(): number {
       expired_at: expiredAt,
     });
 
-    const order = orderModel.findById(entry.order_id);
-
-    sendNotification(
-      entry.order_id,
-      'expired',
-      `您的订单已超时（${CALL_TIMEOUT_MINUTES}分钟未取餐），已自动取消`,
-      order?.customer_phone,
-      entry.store_id
-    );
-
-    if (order?.callback_url) {
-      triggerCallback(order.callback_url, {
-        orderId: entry.order_id,
-        status: 'expired',
-        pickupNumber: entry.pickup_number,
-        expiredAt,
-        event: 'expired',
-      });
-    }
+    notifyOrderExpired(entry.order_id);
+    
+    updateDailyStats(entry.store_id, today, {
+      expired_orders: 1,
+    }).catch(err => {
+      logger.error('更新过期订单统计失败', { error: err instanceof Error ? err.message : String(err) });
+    });
   }
 
   return expiredEntries.length;
@@ -491,22 +396,7 @@ function jumpQueue(storeId: number, orderId: number, targetPosition: number): Qu
     details: `手动插队：从位置 ${oldPosition} 移动到 ${updatedEntry.position}`,
   });
 
-  sendNotification(
-    orderId,
-    'queue_updated',
-    `您的位置已更新，当前位置：${updatedEntry.position}`,
-    order.customer_phone,
-    storeId
-  );
-
-  if (order.callback_url) {
-    triggerCallback(order.callback_url, {
-      orderId,
-      status: 'queued',
-      position: updatedEntry.position,
-      event: 'queue_updated',
-    });
-  }
+  notifyQueueUpdated(orderId, updatedEntry.position);
 
   return updatedEntry;
 }
@@ -554,23 +444,7 @@ function updateOrderPriority(storeId: number, orderId: number, newPriority: numb
     details: `优先级更新：${priorityLabels[oldPriority]} -> ${priorityLabels[validPriority]}`,
   });
 
-  sendNotification(
-    orderId,
-    'queue_updated',
-    `您的优先级已更新，当前位置：${updatedEntry.position}`,
-    order.customer_phone,
-    storeId
-  );
-
-  if (order.callback_url) {
-    triggerCallback(order.callback_url, {
-      orderId,
-      status: 'queued',
-      priority: priorityLabels[validPriority],
-      position: updatedEntry.position,
-      event: 'queue_updated',
-    });
-  }
+  notifyQueueUpdated(orderId, updatedEntry.position);
 
   return updatedEntry;
 }
@@ -620,23 +494,7 @@ function callSpecificPickupNumber(storeId: number, pickupNumber: string): QueueE
     details: `指定取货号叫号：${pickupNumber}`,
   });
 
-  sendNotification(
-    order.id!,
-    'your_turn',
-    `请取餐！您的取餐号：${entry.pickup_number}`,
-    order.customer_phone,
-    storeId
-  );
-
-  if (order.callback_url) {
-    triggerCallback(order.callback_url, {
-      orderId: order.id!,
-      status: 'called',
-      pickupNumber: entry.pickup_number,
-      calledAt,
-      event: 'your_turn',
-    });
-  }
+  notifyOrderCalled(order.id!);
 
   updatePositions(storeId);
 
@@ -685,22 +543,7 @@ function moveOrderForwardForComplaint(storeId: number, orderId: number, position
     details: '客诉处理',
   });
 
-  sendNotification(
-    orderId,
-    'queue_updated',
-    `您的位置已更新，当前位置：${updatedEntry.position}`,
-    order.customer_phone,
-    storeId
-  );
-
-  if (order.callback_url) {
-    triggerCallback(order.callback_url, {
-      orderId,
-      status: 'queued',
-      position: updatedEntry.position,
-      event: 'queue_updated',
-    });
-  }
+  notifyQueueUpdated(orderId, updatedEntry.position);
 
   return updatedEntry;
 }

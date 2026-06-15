@@ -3,16 +3,16 @@ import { db } from '../config/database';
 
 export interface ApiCallLog {
   id?: number;
-  store_id?: number;
-  api_key_id?: number;
+  store_id?: number | null;
+  api_key_id?: number | null;
   endpoint: string;
   method: string;
-  request_body?: string;
-  response_body?: string;
-  status_code?: number;
-  ip_address?: string;
-  user_agent?: string;
-  duration_ms?: number;
+  request_body?: string | null;
+  response_body?: string | null;
+  status_code?: number | null;
+  ip_address?: string | null;
+  user_agent?: string | null;
+  duration_ms?: number | null;
   created_at?: string;
 }
 

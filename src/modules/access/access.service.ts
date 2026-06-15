@@ -2,10 +2,10 @@ import { AppError } from '../../middleware/errorHandler';
 import { logger } from '../../utils/logger';
 import { generatePickupNumber } from '../../utils/pickupNumber';
 import { calculateWaitTime } from '../../utils/queueCalculator';
+import { notifyOrderCreated, notifyOrderCancelled, notifyRescheduled } from '../../utils/businessCallback';
 import StoreModel from '../../models/StoreModel';
 import OrderModel, { Order } from '../../models/OrderModel';
 import QueueModel from '../../models/QueueModel';
-import NotificationModel from '../../models/NotificationModel';
 import OrderOperationLogModel from '../../models/OrderOperationLogModel';
 import { updateDailyStats, recordPeakHour } from '../../modules/operation/operation.service';
 import queueService from '../../modules/queue/queue.service';
@@ -104,39 +104,6 @@ function convertToOrderResponse(order: Order): OrderResponse {
   };
 }
 
-async function sendCallback(callbackUrl: string, data: unknown): Promise<void> {
-  try {
-    await fetch(callbackUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(data),
-    });
-    logger.info('回调通知已发送', { callbackUrl });
-  } catch (error) {
-    logger.error('回调通知发送失败', { callbackUrl, error });
-  }
-}
-
-function createNotification(
-  orderId: number,
-  type: string,
-  content: string,
-  recipient: string,
-  storeId?: number
-): void {
-  NotificationModel.create({
-    store_id: storeId ?? null,
-    order_id: orderId,
-    type,
-    channel: 'sms',
-    content,
-    recipient,
-    status: 'sent',
-  });
-}
-
 export async function createOrder(req: CreateOrderRequest): Promise<OrderResponse> {
   const storeId = parseInt(req.storeId, 10);
 
@@ -207,18 +174,7 @@ export async function createOrder(req: CreateOrderRequest): Promise<OrderRespons
     estimated_wait_time: waitResult.estimatedWaitMinutes,
   })!;
 
-  createNotification(
-    order.id!,
-    'queue_updated',
-    `您的订单已创建，取件号：${pickupNumber}，队列位置：${queueEntry.position}，预计等待：${waitResult.formattedWaitTime}`,
-    req.customerPhone,
-    storeId
-  );
-
-  if (req.callbackUrl) {
-    const response = convertToOrderResponse(updatedOrder);
-    setImmediate(() => sendCallback(req.callbackUrl!, response));
-  }
+  notifyOrderCreated(order.id!, queueEntry.position);
 
   const today = new Date().toISOString().split('T')[0];
   updateDailyStats(storeId, today, {
@@ -331,18 +287,7 @@ export async function rescheduleOrder(
     status: 'waiting',
   });
 
-  createNotification(
-    orderId,
-    'rescheduled',
-    `您的订单已重新安排到 ${timeSlot.date} ${timeSlot.startTime}-${timeSlot.endTime}，新队列位置：${newPosition}`,
-    order.customer_phone || '',
-    order.store_id
-  );
-
-  if (order.callback_url) {
-    const response = convertToOrderResponse({ ...updatedOrder, queue_position: newPosition, estimated_wait_time: waitResult.estimatedWaitMinutes });
-    setImmediate(() => sendCallback(order.callback_url!, response));
-  }
+  notifyRescheduled(orderId, `${timeSlot.date} ${timeSlot.startTime}-${timeSlot.endTime}`);
 
   logger.info('订单重新安排成功', { orderId, newPosition, timeSlot });
 
@@ -389,21 +334,12 @@ export async function cancelOrder(
     details: reason,
   });
 
-  createNotification(
-    orderId,
-    'cancelled',
-    `您的订单已取消，原因：${reason}`,
-    order.customer_phone || '',
-    order.store_id
-  );
+  notifyOrderCancelled(orderId, reason);
 
-  if (order.callback_url) {
-    setImmediate(() => sendCallback(order.callback_url!, {
-      orderId: String(orderId),
-      status: 'cancelled',
-      reason,
-    }));
-  }
+  const today = new Date().toISOString().split('T')[0];
+  updateDailyStats(order.store_id, today, {
+    cancelled_orders: 1,
+  });
 
   logger.info('订单取消成功', { orderId, reason });
 

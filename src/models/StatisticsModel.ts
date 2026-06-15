@@ -10,6 +10,7 @@ export interface Statistics {
   cancelled_orders?: number;
   expired_orders?: number;
   avg_wait_time?: number;
+  last_wait_time?: number;
   peak_hours?: unknown;
   created_at?: string;
 }

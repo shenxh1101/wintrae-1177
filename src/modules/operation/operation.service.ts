@@ -2,11 +2,11 @@ import Database from 'better-sqlite3';
 import { db } from '../../config/database';
 import { AppError } from '../../middleware/errorHandler';
 import { logger } from '../../utils/logger';
+import { notifyOrderCompleted } from '../../utils/businessCallback';
 import * as OrderModel from '../../models/OrderModel';
 import * as QueueModel from '../../models/QueueModel';
 import * as StatisticsModel from '../../models/StatisticsModel';
 import * as StoreModel from '../../models/StoreModel';
-import * as NotificationModel from '../../models/NotificationModel';
 import * as OrderOperationLogModel from '../../models/OrderOperationLogModel';
 import type {
   OrderStatus,
@@ -285,42 +285,25 @@ export async function verifyOrder(orderId: number): Promise<OrderResponse> {
   }
 
   const date = formatDate(now);
+  
+  let waitTimeMinutes = 0;
+  if (order.created_at && order.called_at) {
+    const created = new Date(order.created_at).getTime();
+    const called = new Date(order.called_at).getTime();
+    waitTimeMinutes = Math.round((called - created) / 60000 * 100) / 100;
+  }
+
   await updateDailyStats(order.store_id, date, {
     completed_orders: 1,
+    last_wait_time: waitTimeMinutes,
   });
 
   const hour = now.getHours();
   recordPeakHour(order.store_id, hour);
 
-  NotificationModel.create({
-    store_id: order.store_id ?? null,
-    order_id: orderId,
-    type: 'completed',
-    channel: 'sms',
-    content: `您的订单 ${order.order_no} 已完成核销`,
-    recipient: order.customer_phone || '',
-    status: 'sent',
-  });
+  notifyOrderCompleted(orderId);
 
-  if (order.callback_url) {
-    try {
-      fetch(order.callback_url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId,
-          status: 'completed',
-          completedAt,
-        }),
-      }).catch((err) => {
-        logger.warn('回调请求失败', { url: order.callback_url, error: err.message });
-      });
-    } catch (err) {
-      logger.warn('回调触发失败', { url: order.callback_url, error: (err as Error).message });
-    }
-  }
-
-  logger.info('订单核销成功', { orderId, storeId: order.store_id });
+  logger.info('订单核销成功', { orderId, storeId: order.store_id, waitTimeMinutes });
 
   return toOrderResponse(updatedOrder);
 }
@@ -339,14 +322,14 @@ export async function getStoreDashboard(storeId: number, date?: string): Promise
   const expiredOrders = orders.filter((o) => o.status === 'expired').length;
 
   const completedWithWaitTime = orders.filter(
-    (o) => o.status === 'completed' && o.called_at && o.completed_at
+    (o) => o.status === 'completed' && o.created_at && o.called_at
   );
   let avgWaitTime = 0;
   if (completedWithWaitTime.length > 0) {
     const totalWait = completedWithWaitTime.reduce((sum, o) => {
+      const created = new Date(o.created_at!).getTime();
       const called = new Date(o.called_at!).getTime();
-      const completed = new Date(o.completed_at!).getTime();
-      return sum + (completed - called) / 60000;
+      return sum + (called - created) / 60000;
     }, 0);
     avgWaitTime = Math.round((totalWait / completedWithWaitTime.length) * 100) / 100;
   }
@@ -479,6 +462,15 @@ export async function updateDailyStats(
     if (updates.expired_orders !== undefined) {
       mergedUpdates.expired_orders = (stats.expired_orders || 0) + updates.expired_orders;
     }
+    if (updates.last_wait_time !== undefined && updates.last_wait_time > 0) {
+      const currentCompleted = stats.completed_orders || 0;
+      const newCompleted = currentCompleted + 1;
+      const currentAvg = stats.avg_wait_time || 0;
+      const newAvg = currentCompleted > 0
+        ? Math.round(((currentAvg * currentCompleted + updates.last_wait_time) / newCompleted) * 100) / 100
+        : updates.last_wait_time;
+      mergedUpdates.avg_wait_time = newAvg;
+    }
     if (updates.avg_wait_time !== undefined) {
       mergedUpdates.avg_wait_time = updates.avg_wait_time;
     }
@@ -494,7 +486,7 @@ export async function updateDailyStats(
       completed_orders: updates.completed_orders || 0,
       cancelled_orders: updates.cancelled_orders || 0,
       expired_orders: updates.expired_orders || 0,
-      avg_wait_time: updates.avg_wait_time || 0,
+      avg_wait_time: updates.last_wait_time || updates.avg_wait_time || 0,
       peak_hours: updates.peak_hours || {},
     });
   }
