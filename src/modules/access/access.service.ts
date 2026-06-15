@@ -248,8 +248,7 @@ export async function rescheduleOrder(
 
   const queueEntry = QueueModel.findByOrderId(orderId);
   if (queueEntry && queueEntry.status === 'waiting') {
-    QueueModel.removeByOrderId(orderId);
-    QueueModel.updatePositionsAfter(order.store_id, queueEntry.position);
+    queueService.removeFromQueue(orderId);
   }
 
   const updatedOrder = OrderModel.update(orderId, {
@@ -261,37 +260,26 @@ export async function rescheduleOrder(
     throw new AppError(500, '更新订单失败', 'ORDER_UPDATE_FAILED');
   }
 
-  const waitingCount = QueueModel.countWaitingByStoreId(order.store_id);
-  const newPosition = waitingCount + 1;
+  const newEntry = queueService.addToQueue(order.store_id, orderId, order.priority || 0);
+
+  notifyRescheduled(orderId, `${timeSlot.date} ${timeSlot.startTime}-${timeSlot.endTime}`);
+
+  logger.info('订单重新安排成功', { orderId, newPosition: newEntry.position, timeSlot });
 
   const store = StoreModel.findById(order.store_id);
   const processingTime = store?.processing_time || 5;
   const concurrentHandlers = store ? Math.max(1, Math.floor((store.capacity || 10) / 2)) : 1;
   const waitResult = calculateWaitTime({
-    queuePosition: newPosition,
+    queuePosition: newEntry.position,
     processingTimePerItem: processingTime * 60,
     concurrentHandlers,
   });
 
   OrderModel.update(orderId, {
-    queue_position: newPosition,
     estimated_wait_time: waitResult.estimatedWaitMinutes,
   });
 
-  QueueModel.create({
-    store_id: order.store_id,
-    order_id: orderId,
-    pickup_number: order.pickup_number || '',
-    priority: order.priority || 0,
-    position: newPosition,
-    status: 'waiting',
-  });
-
-  notifyRescheduled(orderId, `${timeSlot.date} ${timeSlot.startTime}-${timeSlot.endTime}`);
-
-  logger.info('订单重新安排成功', { orderId, newPosition, timeSlot });
-
-  return convertToOrderResponse({ ...updatedOrder, queue_position: newPosition, estimated_wait_time: waitResult.estimatedWaitMinutes });
+  return convertToOrderResponse({ ...updatedOrder, queue_position: newEntry.position, estimated_wait_time: waitResult.estimatedWaitMinutes });
 }
 
 export async function cancelOrder(
@@ -317,14 +305,14 @@ export async function cancelOrder(
 
   const queueEntry = QueueModel.findByOrderId(orderId);
   if (queueEntry && queueEntry.status === 'waiting') {
-    QueueModel.removeByOrderId(orderId);
-    QueueModel.updatePositionsAfter(order.store_id, queueEntry.position);
+    queueService.removeFromQueue(orderId);
+  } else {
+    OrderModel.update(orderId, {
+      status: 'cancelled',
+      cancelled_at: new Date().toISOString(),
+    });
+    notifyOrderCancelled(orderId, reason);
   }
-
-  OrderModel.update(orderId, {
-    status: 'cancelled',
-    cancelled_at: new Date().toISOString(),
-  });
 
   OrderOperationLogModel.create({
     order_id: orderId,
@@ -333,8 +321,6 @@ export async function cancelOrder(
     new_status: 'cancelled',
     details: reason,
   });
-
-  notifyOrderCancelled(orderId, reason);
 
   const today = new Date().toISOString().split('T')[0];
   updateDailyStats(order.store_id, today, {

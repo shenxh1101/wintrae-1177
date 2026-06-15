@@ -1,6 +1,23 @@
 import { Request, Response, NextFunction } from 'express';
 import ApiCallLogModel from '../models/ApiCallLogModel';
+import OrderModel from '../models/OrderModel';
 import { logger } from '../utils/logger';
+
+function extractOrderIdFromUrl(url: string): number | null {
+  const patterns = [
+    /\/orders\/(\d+)/,
+    /\/order\/(\d+)/,
+  ];
+  
+  for (const pattern of patterns) {
+    const match = url.match(pattern);
+    if (match) {
+      const id = parseInt(match[1], 10);
+      if (!isNaN(id) && id > 0) return id;
+    }
+  }
+  return null;
+}
 
 function extractStoreId(req: Request): number | null {
   const url = req.originalUrl;
@@ -33,6 +50,17 @@ function extractStoreId(req: Request): number | null {
     const storeIdParam = Array.isArray(req.params.storeId) ? req.params.storeId[0] : req.params.storeId;
     const id = parseInt(storeIdParam, 10);
     if (!isNaN(id) && id > 0) return id;
+  }
+  
+  const orderId = extractOrderIdFromUrl(url);
+  if (orderId) {
+    try {
+      const order = OrderModel.findById(orderId);
+      if (order && order.store_id) {
+        return order.store_id;
+      }
+    } catch {
+    }
   }
   
   return null;

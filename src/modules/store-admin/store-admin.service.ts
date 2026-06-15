@@ -87,10 +87,10 @@ function toApiCallLogResponse(log: ApiCallLog): ApiCallLogResponse {
     method: log.method,
     requestBody: log.request_body || undefined,
     responseBody: log.response_body || undefined,
-    statusCode: log.status_code,
+    statusCode: log.status_code ?? undefined,
     ipAddress: log.ip_address || undefined,
     userAgent: log.user_agent || undefined,
-    durationMs: log.duration_ms,
+    durationMs: log.duration_ms ?? undefined,
     createdAt: log.created_at || new Date().toISOString(),
   };
 }

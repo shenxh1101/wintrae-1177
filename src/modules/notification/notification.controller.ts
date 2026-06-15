@@ -142,7 +142,7 @@ async function retryCallbacks(req: Request, res: Response, next: NextFunction): 
 async function getStoreCallbackLogs(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { storeId } = req.params;
-    const { page, pageSize } = req.query;
+    const { page, pageSize, startDate, endDate } = req.query;
 
     const storeIdStr = getParamString(storeId);
     const storeIdNum = parseInt(storeIdStr, 10);
@@ -168,7 +168,24 @@ async function getStoreCallbackLogs(req: Request, res: Response, next: NextFunct
       }
     }
 
-    const logs = notificationService.getCallbackLogs(storeIdNum, pageNum, pageSizeNum);
+    const startDateStr = getQueryString(startDate);
+    const endDateStr = getQueryString(endDate);
+    
+    if (startDateStr !== undefined) {
+      const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dateRegex.test(startDateStr)) {
+        throw new AppError(400, 'startDate 格式必须是 YYYY-MM-DD', 'INVALID_DATE_FORMAT');
+      }
+    }
+    
+    if (endDateStr !== undefined) {
+      const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dateRegex.test(endDateStr)) {
+        throw new AppError(400, 'endDate 格式必须是 YYYY-MM-DD', 'INVALID_DATE_FORMAT');
+      }
+    }
+
+    const logs = notificationService.getCallbackLogs(storeIdNum, pageNum, pageSizeNum, startDateStr, endDateStr);
     res.status(200).json(successResponse(logs, '获取回调日志成功'));
   } catch (err) {
     next(err);

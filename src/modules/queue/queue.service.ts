@@ -164,6 +164,8 @@ function addToQueue(storeId: number, orderId: number, priority: number): QueueEn
 
   const priorityValue = priority >= 2 ? 2 : priority <= 0 ? 0 : priority;
 
+  shiftPositionsAfter(storeId, insertPosition - 1, 1);
+
   queueModel.create({
     store_id: storeId,
     order_id: orderId,
@@ -243,6 +245,15 @@ function removeFromQueue(orderId: number): boolean {
   notifyOrderCancelled(orderId, '订单已从队列中移除');
 
   return true;
+}
+
+function shiftPositionsAfter(storeId: number, fromPosition: number, delta: number): void {
+  const stmt = db.prepare(`
+    UPDATE queue_entries 
+    SET position = position + ? 
+    WHERE store_id = ? AND position > ? AND status = 'waiting'
+  `);
+  stmt.run(delta, storeId, fromPosition);
 }
 
 function updatePositions(storeId: number): void {
@@ -381,7 +392,13 @@ function jumpQueue(storeId: number, orderId: number, targetPosition: number): Qu
 
   const oldPosition = entry.position;
 
-  queueModel.update(entry.id!, { position: targetPosition });
+  if (targetPosition < oldPosition) {
+    shiftPositionsAfter(storeId, targetPosition - 1, 1);
+    queueModel.update(entry.id!, { position: targetPosition });
+  } else if (targetPosition > oldPosition) {
+    shiftPositionsAfter(storeId, oldPosition, -1);
+    queueModel.update(entry.id!, { position: targetPosition });
+  }
 
   updatePositions(storeId);
 
@@ -528,7 +545,10 @@ function moveOrderForwardForComplaint(storeId: number, orderId: number, position
   const oldPosition = entry.position;
   const newPosition = Math.max(1, oldPosition - positionsToMove);
 
-  queueModel.update(entry.id!, { position: newPosition });
+  if (newPosition < oldPosition) {
+    shiftPositionsAfter(storeId, newPosition - 1, 1);
+    queueModel.update(entry.id!, { position: newPosition });
+  }
 
   updatePositions(storeId);
 

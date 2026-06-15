@@ -20,7 +20,9 @@ let insertStmt: Database.Statement | null = null;
 let findByIdStmt: Database.Statement | null = null;
 let findByOrderIdStmt: Database.Statement | null = null;
 let findByStoreIdStmt: Database.Statement | null = null;
+let findByStoreIdAndDateRangeStmt: Database.Statement | null = null;
 let countByStoreIdStmt: Database.Statement | null = null;
+let countByStoreIdAndDateRangeStmt: Database.Statement | null = null;
 let findPendingForRetryStmt: Database.Statement | null = null;
 let updateStmt: Database.Statement | null = null;
 
@@ -68,6 +70,28 @@ function getCountByStoreIdStmt(): Database.Statement {
     `);
   }
   return countByStoreIdStmt;
+}
+
+function getFindByStoreIdAndDateRangeStmt(): Database.Statement {
+  if (!findByStoreIdAndDateRangeStmt) {
+    findByStoreIdAndDateRangeStmt = db.prepare(`
+      SELECT * FROM callback_logs 
+      WHERE store_id = ? AND DATE(created_at) >= ? AND DATE(created_at) <= ?
+      ORDER BY created_at DESC 
+      LIMIT ? OFFSET ?
+    `);
+  }
+  return findByStoreIdAndDateRangeStmt;
+}
+
+function getCountByStoreIdAndDateRangeStmt(): Database.Statement {
+  if (!countByStoreIdAndDateRangeStmt) {
+    countByStoreIdAndDateRangeStmt = db.prepare(`
+      SELECT COUNT(*) as count FROM callback_logs 
+      WHERE store_id = ? AND DATE(created_at) >= ? AND DATE(created_at) <= ?
+    `);
+  }
+  return countByStoreIdAndDateRangeStmt;
 }
 
 function getFindPendingForRetryStmt(): Database.Statement {
@@ -128,8 +152,17 @@ function findByStoreId(storeId: number, limit = 50, offset = 0): CallbackLog[] {
   return getFindByStoreIdStmt().all(storeId, limit, offset) as CallbackLog[];
 }
 
+function findByStoreIdAndDateRange(storeId: number, startDate: string, endDate: string, limit = 50, offset = 0): CallbackLog[] {
+  return getFindByStoreIdAndDateRangeStmt().all(storeId, startDate, endDate, limit, offset) as CallbackLog[];
+}
+
 function countByStoreId(storeId: number): number {
   const result = getCountByStoreIdStmt().get(storeId) as { count: number };
+  return result.count;
+}
+
+function countByStoreIdAndDateRange(storeId: number, startDate: string, endDate: string): number {
+  const result = getCountByStoreIdAndDateRangeStmt().get(storeId, startDate, endDate) as { count: number };
   return result.count;
 }
 
@@ -154,5 +187,5 @@ function update(id: number, data: Partial<Pick<CallbackLog, 'status' | 'http_sta
   return findById(id);
 }
 
-export { create, findById, findByOrderId, findByStoreId, countByStoreId, findPendingForRetry, update };
-export default { create, findById, findByOrderId, findByStoreId, countByStoreId, findPendingForRetry, update };
+export { create, findById, findByOrderId, findByStoreId, findByStoreIdAndDateRange, countByStoreId, countByStoreIdAndDateRange, findPendingForRetry, update };
+export default { create, findById, findByOrderId, findByStoreId, findByStoreIdAndDateRange, countByStoreId, countByStoreIdAndDateRange, findPendingForRetry, update };

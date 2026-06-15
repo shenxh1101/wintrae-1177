@@ -368,11 +368,21 @@ async function retryFailedCallbacks(): Promise<{ success: number; failed: number
 function getCallbackLogs(
   storeId: number,
   page = 1,
-  pageSize = 20
+  pageSize = 20,
+  startDate?: string,
+  endDate?: string
 ): PaginationResponse<CallbackLogResponse> {
   const offset = (page - 1) * pageSize;
-  const logs = CallbackLogModel.findByStoreId(storeId, pageSize, offset);
-  const total = CallbackLogModel.countByStoreId(storeId);
+  let logs: CallbackLog[];
+  let total: number;
+
+  if (startDate && endDate) {
+    logs = CallbackLogModel.findByStoreIdAndDateRange(storeId, startDate, endDate, pageSize, offset);
+    total = CallbackLogModel.countByStoreIdAndDateRange(storeId, startDate, endDate);
+  } else {
+    logs = CallbackLogModel.findByStoreId(storeId, pageSize, offset);
+    total = CallbackLogModel.countByStoreId(storeId);
+  }
   const totalPages = Math.ceil(total / pageSize);
 
   const data: CallbackLogResponse[] = logs.map((log: CallbackLog) => ({

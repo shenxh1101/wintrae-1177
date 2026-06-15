@@ -592,22 +592,22 @@ export async function getWeeklyStatistics(
   let completedOrders = 0;
   let cancelledOrders = 0;
   let expiredOrders = 0;
-  let totalWaitTime = 0;
-  let daysWithWaitTime = 0;
+  let weightedTotalWaitTime = 0;
+  let totalCompletedForWait = 0;
 
   dailyStats.forEach((stat) => {
     totalOrders += stat.totalOrders;
     completedOrders += stat.completedOrders;
     cancelledOrders += stat.cancelledOrders;
     expiredOrders += stat.expiredOrders;
-    if (stat.averageWaitTime > 0) {
-      totalWaitTime += stat.averageWaitTime;
-      daysWithWaitTime++;
+    if (stat.averageWaitTime > 0 && stat.completedOrders > 0) {
+      weightedTotalWaitTime += stat.averageWaitTime * stat.completedOrders;
+      totalCompletedForWait += stat.completedOrders;
     }
   });
 
-  const averageWaitTime = daysWithWaitTime > 0
-    ? Math.round((totalWaitTime / daysWithWaitTime) * 100) / 100
+  const averageWaitTime = totalCompletedForWait > 0
+    ? Math.round((weightedTotalWaitTime / totalCompletedForWait) * 100) / 100
     : 0;
 
   const timeoutDenominator = completedOrders + expiredOrders;
@@ -646,21 +646,21 @@ export async function getStoreComparisonStatistics(
     let totalOrders = 0;
     let completedOrders = 0;
     let expiredOrders = 0;
-    let totalWaitTime = 0;
-    let daysWithWaitTime = 0;
+    let weightedTotalWaitTime = 0;
+    let totalCompletedForWait = 0;
 
     parsedStats.forEach((stat) => {
       totalOrders += stat.total_orders || 0;
       completedOrders += stat.completed_orders || 0;
       expiredOrders += stat.expired_orders || 0;
-      if (stat.avg_wait_time && stat.avg_wait_time > 0) {
-        totalWaitTime += stat.avg_wait_time;
-        daysWithWaitTime++;
+      if (stat.avg_wait_time && stat.avg_wait_time > 0 && (stat.completed_orders || 0) > 0) {
+        weightedTotalWaitTime += stat.avg_wait_time * (stat.completed_orders || 0);
+        totalCompletedForWait += stat.completed_orders || 0;
       }
     });
 
-    const averageWaitTime = daysWithWaitTime > 0
-      ? Math.round((totalWaitTime / daysWithWaitTime) * 100) / 100
+    const averageWaitTime = totalCompletedForWait > 0
+      ? Math.round((weightedTotalWaitTime / totalCompletedForWait) * 100) / 100
       : 0;
 
     const timeoutDenominator = completedOrders + expiredOrders;
@@ -795,8 +795,8 @@ export async function getMonthlyTrend(
   let prevTotalOrders: number | null = null;
   let totalOrders = 0;
   let completedOrders = 0;
-  let totalWaitTime = 0;
-  let daysWithWaitTime = 0;
+  let weightedTotalWaitTime = 0;
+  let totalCompletedForWait = 0;
 
   for (let day = 1; day <= lastDay; day++) {
     const date = `${year}-${paddedMonth}-${String(day).padStart(2, '0')}`;
@@ -831,16 +831,16 @@ export async function getMonthlyTrend(
 
     totalOrders += dayTotalOrders;
     completedOrders += dayCompletedOrders;
-    if (dayAvgWaitTime > 0) {
-      totalWaitTime += dayAvgWaitTime;
-      daysWithWaitTime++;
+    if (dayAvgWaitTime > 0 && dayCompletedOrders > 0) {
+      weightedTotalWaitTime += dayAvgWaitTime * dayCompletedOrders;
+      totalCompletedForWait += dayCompletedOrders;
     }
 
     prevTotalOrders = dayTotalOrders;
   }
 
-  const averageWaitTime = daysWithWaitTime > 0
-    ? Math.round((totalWaitTime / daysWithWaitTime) * 100) / 100
+  const averageWaitTime = totalCompletedForWait > 0
+    ? Math.round((weightedTotalWaitTime / totalCompletedForWait) * 100) / 100
     : 0;
 
   let overallGrowthRate: number | null = null;
