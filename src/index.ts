@@ -6,7 +6,9 @@ import accessRoutes from './modules/access/access.routes';
 import queueRoutes from './modules/queue/queue.routes';
 import notificationRoutes from './modules/notification/notification.routes';
 import operationRoutes from './modules/operation/operation.routes';
+import storeAdminRoutes from './modules/store-admin/store-admin.routes';
 import queueService from './modules/queue/queue.service';
+import notificationService from './modules/notification/notification.service';
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -36,6 +38,7 @@ app.use('/api/access', accessRoutes);
 app.use('/api/queue', queueRoutes);
 app.use('/api/notification', notificationRoutes);
 app.use('/api/operation', operationRoutes);
+app.use('/api/store-admin', storeAdminRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
@@ -62,9 +65,28 @@ async function startServer(): Promise<void> {
       }
     }, 60 * 1000);
 
+    const callbackRetryInterval = setInterval(() => {
+      try {
+        notificationService.retryFailedCallbacks().then((result) => {
+          if (result && result.total > 0) {
+            logger.info(`定时任务重试回调完成`, {
+              total: result.total,
+              success: result.success,
+              failed: result.failed,
+            });
+          }
+        }).catch((err) => {
+          logger.error('回调重试任务失败', { error: err });
+        });
+      } catch (err) {
+        logger.error('回调重试任务启动失败', { error: err });
+      }
+    }, 60 * 1000);
+
     const gracefulShutdown = (signal: string) => {
       logger.info(`收到 ${signal} 信号，正在优雅关闭...`);
       clearInterval(timeoutInterval);
+      clearInterval(callbackRetryInterval);
       server.close(() => {
         logger.info('服务器已关闭');
         process.exit(0);

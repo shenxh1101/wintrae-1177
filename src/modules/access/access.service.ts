@@ -6,6 +6,7 @@ import StoreModel from '../../models/StoreModel';
 import OrderModel, { Order } from '../../models/OrderModel';
 import QueueModel from '../../models/QueueModel';
 import NotificationModel from '../../models/NotificationModel';
+import OrderOperationLogModel from '../../models/OrderOperationLogModel';
 import { updateDailyStats, recordPeakHour } from '../../modules/operation/operation.service';
 import queueService from '../../modules/queue/queue.service';
 import {
@@ -82,6 +83,7 @@ function convertToOrderResponse(order: Order): OrderResponse {
     id: String(order.id!),
     storeId: String(order.store_id),
     orderNo: order.order_no,
+    externalOrderNo: order.external_order_no || undefined,
     customerName: order.customer_name,
     customerPhone: order.customer_phone || '',
     items: (order.items as OrderItem[]) || [],
@@ -121,11 +123,14 @@ function createNotification(
   orderId: number,
   type: string,
   content: string,
-  recipient: string
+  recipient: string,
+  storeId?: number
 ): void {
   NotificationModel.create({
+    store_id: storeId ?? null,
     order_id: orderId,
     type,
+    channel: 'sms',
     content,
     recipient,
     status: 'sent',
@@ -144,6 +149,14 @@ export async function createOrder(req: CreateOrderRequest): Promise<OrderRespons
     throw new AppError(400, '门店未营业', 'STORE_CLOSED');
   }
 
+  if (req.externalOrderNo) {
+    const existingOrder = OrderModel.findByExternalOrderNo(storeId, req.externalOrderNo);
+    if (existingOrder) {
+      logger.info('幂等订单已存在，直接返回', { externalOrderNo: req.externalOrderNo, orderId: existingOrder.id });
+      return convertToOrderResponse(existingOrder);
+    }
+  }
+
   const orderNo = generateOrderNo();
   const storePrefix = getStorePrefix(storeId);
   const pickupNumber = generatePickupNumber(storePrefix);
@@ -152,6 +165,7 @@ export async function createOrder(req: CreateOrderRequest): Promise<OrderRespons
   const order = OrderModel.create({
     store_id: storeId,
     order_no: orderNo,
+    external_order_no: req.externalOrderNo,
     customer_name: req.customerName,
     customer_phone: req.customerPhone,
     items: req.items,
@@ -165,7 +179,21 @@ export async function createOrder(req: CreateOrderRequest): Promise<OrderRespons
     callback_url: req.callbackUrl,
   });
 
-  const queueEntry = queueService.addToQueue(storeId, order.id!, priorityValue);
+  OrderOperationLogModel.create({
+    order_id: order.id!,
+    operation: 'create',
+    old_status: undefined,
+    new_status: 'queued',
+    details: req.externalOrderNo ? `外部订单号: ${req.externalOrderNo}` : undefined,
+  });
+
+  let queueEntry;
+  const existingQueueEntry = QueueModel.findByOrderId(order.id!);
+  if (existingQueueEntry && existingQueueEntry.status === 'waiting') {
+    queueEntry = existingQueueEntry;
+  } else {
+    queueEntry = queueService.addToQueue(storeId, order.id!, priorityValue);
+  }
 
   const processingTime = store.processing_time || 5;
   const waitResult = calculateWaitTime({
@@ -183,7 +211,8 @@ export async function createOrder(req: CreateOrderRequest): Promise<OrderRespons
     order.id!,
     'queue_updated',
     `您的订单已创建，取件号：${pickupNumber}，队列位置：${queueEntry.position}，预计等待：${waitResult.formattedWaitTime}`,
-    req.customerPhone
+    req.customerPhone,
+    storeId
   );
 
   if (req.callbackUrl) {
@@ -306,7 +335,8 @@ export async function rescheduleOrder(
     orderId,
     'rescheduled',
     `您的订单已重新安排到 ${timeSlot.date} ${timeSlot.startTime}-${timeSlot.endTime}，新队列位置：${newPosition}`,
-    order.customer_phone || ''
+    order.customer_phone || '',
+    order.store_id
   );
 
   if (order.callback_url) {
@@ -322,7 +352,7 @@ export async function rescheduleOrder(
 export async function cancelOrder(
   orderId: number,
   reason: string
-): Promise<{ success: boolean }> {
+): Promise<{ success: boolean; alreadyCancelled?: boolean }> {
   const order = OrderModel.findById(orderId);
   if (!order) {
     throw new AppError(404, '订单不存在', 'ORDER_NOT_FOUND');
@@ -331,6 +361,14 @@ export async function cancelOrder(
   if (order.status === 'completed' || order.status === 'cancelled' || order.status === 'expired') {
     throw new AppError(400, '订单状态不允许取消', 'INVALID_ORDER_STATUS');
   }
+
+  const lastCancel = OrderOperationLogModel.findLastOperation(orderId, 'cancel');
+  if (lastCancel) {
+    logger.info('订单已取消，幂等返回', { orderId });
+    return { success: true, alreadyCancelled: true };
+  }
+
+  const oldStatus = order.status;
 
   const queueEntry = QueueModel.findByOrderId(orderId);
   if (queueEntry && queueEntry.status === 'waiting') {
@@ -343,11 +381,20 @@ export async function cancelOrder(
     cancelled_at: new Date().toISOString(),
   });
 
+  OrderOperationLogModel.create({
+    order_id: orderId,
+    operation: 'cancel',
+    old_status: oldStatus,
+    new_status: 'cancelled',
+    details: reason,
+  });
+
   createNotification(
     orderId,
     'cancelled',
     `您的订单已取消，原因：${reason}`,
-    order.customer_phone || ''
+    order.customer_phone || '',
+    order.store_id
   );
 
   if (order.callback_url) {

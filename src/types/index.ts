@@ -6,6 +6,8 @@ export type StoreStatus = 'open' | 'paused' | 'closed';
 
 export type NotificationType = 'queue_updated' | 'your_turn' | 'almost_there' | 'rescheduled' | 'cancelled' | 'completed' | 'expired';
 
+export type NotificationChannel = 'sms' | 'in_app' | 'email';
+
 export interface Store {
   id: string;
   name: string;
@@ -72,12 +74,41 @@ export interface TimeSlot {
 
 export interface NotificationLog {
   id: string;
+  storeId?: string;
   orderId: string;
   type: NotificationType;
+  channel: NotificationChannel;
   content: string;
   recipient: string;
   sentAt: Date;
   status: 'pending' | 'sent' | 'failed';
+  retryCount?: number;
+  errorMessage?: string;
+}
+
+export interface CallbackLogResponse {
+  id: number;
+  storeId?: number;
+  orderId: number;
+  url: string;
+  payload?: string;
+  status: string;
+  httpStatus?: number;
+  retryCount: number;
+  nextRetryAt?: string;
+  errorMessage?: string;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface NotificationFilterParams {
+  storeId: number;
+  startDate?: string;
+  endDate?: string;
+  channel?: NotificationChannel;
+  type?: NotificationType;
+  status?: 'pending' | 'sent' | 'failed';
+  limit?: number;
 }
 
 export interface DailyStatistics {
@@ -141,6 +172,7 @@ export interface CreateOrderRequest {
   priority?: OrderPriority;
   timeSlot?: TimeSlotData;
   callbackUrl?: string;
+  externalOrderNo?: string;
 }
 
 export interface RescheduleOrderRequest {
@@ -158,6 +190,7 @@ export interface UpdateOrderRequest {
 }
 
 export interface OrderResponse extends Omit<Order, 'createdAt' | 'calledAt' | 'arrivedAt' | 'completedAt' | 'cancelledAt' | 'expiredAt'> {
+  externalOrderNo?: string;
   createdAt: string;
   calledAt?: string;
   arrivedAt?: string;
@@ -249,6 +282,74 @@ export interface ErrorResponse {
   code: number;
   message: string;
   details?: Record<string, unknown>;
+}
+
+export interface WeeklyStatisticsResponse {
+  startDate: string;
+  endDate: string;
+  dailyStats: StatisticsResponse[];
+  summary: {
+    totalOrders: number;
+    completedOrders: number;
+    cancelledOrders: number;
+    expiredOrders: number;
+    averageWaitTime: number;
+    timeoutRate: number;
+  };
+}
+
+export interface StoreComparisonStat {
+  storeId: string;
+  storeName: string;
+  totalOrders: number;
+  completedOrders: number;
+  averageWaitTime: number;
+  timeoutRate: number;
+}
+
+export interface PeakWarningResponse {
+  hasWarning: boolean;
+  warnings: string[];
+}
+
+export interface ExportReportResponse {
+  format: string;
+  content: string;
+  filename: string;
+}
+
+export interface MonthlyTrendItem {
+  date: string;
+  totalOrders: number;
+  completedOrders: number;
+  cancelledOrders: number;
+  expiredOrders: number;
+  averageWaitTime: number;
+  timeoutRate: number;
+  growthRate: number | null;
+}
+
+export interface MonthlyTrendResponse {
+  year: number;
+  month: number;
+  dailyStats: MonthlyTrendItem[];
+  summary: {
+    totalOrders: number;
+    completedOrders: number;
+    averageWaitTime: number;
+    overallGrowthRate: number | null;
+  };
+}
+
+export interface OrderOperationLogResponse {
+  id: string;
+  orderId: string;
+  operation: string;
+  operator?: string;
+  oldStatus?: string;
+  newStatus?: string;
+  details?: string;
+  createdAt: string;
 }
 
 export interface ApiResponse<T = void> {

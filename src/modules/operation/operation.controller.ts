@@ -256,6 +256,162 @@ export async function updateStore(
   }
 }
 
+export async function getWeeklyStatistics(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const idParam = req.params.storeId;
+    if (Array.isArray(idParam)) {
+      throw new AppError(400, '无效的门店ID', 'INVALID_STORE_ID');
+    }
+    const storeId = parseInt(idParam, 10);
+    if (isNaN(storeId)) {
+      throw new AppError(400, '无效的门店ID', 'INVALID_STORE_ID');
+    }
+
+    const { startDate, endDate } = req.query;
+    if (!startDate || typeof startDate !== 'string') {
+      throw new AppError(400, '缺少开始日期参数', 'MISSING_START_DATE');
+    }
+    if (!endDate || typeof endDate !== 'string') {
+      throw new AppError(400, '缺少结束日期参数', 'MISSING_END_DATE');
+    }
+
+    const result = await operationService.getWeeklyStatistics(storeId, startDate, endDate);
+
+    res.json(successResponse(result, '获取周/月统计数据成功'));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getStoreComparisonStatistics(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const { startDate, endDate } = req.query;
+    if (!startDate || typeof startDate !== 'string') {
+      throw new AppError(400, '缺少开始日期参数', 'MISSING_START_DATE');
+    }
+    if (!endDate || typeof endDate !== 'string') {
+      throw new AppError(400, '缺少结束日期参数', 'MISSING_END_DATE');
+    }
+
+    const result = await operationService.getStoreComparisonStatistics(startDate, endDate);
+
+    res.json(successResponse(result, '获取门店对比统计成功'));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function checkPeakWarning(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const idParam = req.params.storeId;
+    if (Array.isArray(idParam)) {
+      throw new AppError(400, '无效的门店ID', 'INVALID_STORE_ID');
+    }
+    const storeId = parseInt(idParam, 10);
+    if (isNaN(storeId)) {
+      throw new AppError(400, '无效的门店ID', 'INVALID_STORE_ID');
+    }
+
+    const result = await operationService.checkPeakWarning(storeId);
+
+    res.json(successResponse(result, '获取峰值预警成功'));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function exportStatisticsReport(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const idParam = req.params.storeId;
+    if (Array.isArray(idParam)) {
+      throw new AppError(400, '无效的门店ID', 'INVALID_STORE_ID');
+    }
+    const storeId = parseInt(idParam, 10);
+    if (isNaN(storeId)) {
+      throw new AppError(400, '无效的门店ID', 'INVALID_STORE_ID');
+    }
+
+    const { startDate, endDate, format } = req.query;
+    if (!startDate || typeof startDate !== 'string') {
+      throw new AppError(400, '缺少开始日期参数', 'MISSING_START_DATE');
+    }
+    if (!endDate || typeof endDate !== 'string') {
+      throw new AppError(400, '缺少结束日期参数', 'MISSING_END_DATE');
+    }
+    if (format && typeof format !== 'string') {
+      throw new AppError(400, '格式参数不正确', 'INVALID_FORMAT');
+    }
+
+    const result = await operationService.exportStatisticsReport(
+      storeId,
+      startDate,
+      endDate,
+      format || 'csv'
+    );
+
+    res.json(successResponse(result, '导出统计报表成功'));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getMonthlyTrend(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const idParam = req.params.storeId;
+    if (Array.isArray(idParam)) {
+      throw new AppError(400, '无效的门店ID', 'INVALID_STORE_ID');
+    }
+    const storeId = parseInt(idParam, 10);
+    if (isNaN(storeId)) {
+      throw new AppError(400, '无效的门店ID', 'INVALID_STORE_ID');
+    }
+
+    const { year, month } = req.query;
+    if (!year || typeof year !== 'string') {
+      throw new AppError(400, '缺少年份参数', 'MISSING_YEAR');
+    }
+    if (!month || typeof month !== 'string') {
+      throw new AppError(400, '缺少月份参数', 'MISSING_MONTH');
+    }
+
+    const yearNum = parseInt(year, 10);
+    const monthNum = parseInt(month, 10);
+
+    if (isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
+      throw new AppError(400, '无效的年份', 'INVALID_YEAR');
+    }
+    if (isNaN(monthNum) || monthNum < 1 || monthNum > 12) {
+      throw new AppError(400, '无效的月份', 'INVALID_MONTH');
+    }
+
+    const result = await operationService.getMonthlyTrend(storeId, yearNum, monthNum);
+
+    res.json(successResponse(result, '获取月度趋势成功'));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export default {
   verifyOrder,
   getStoreDashboard,
@@ -264,4 +420,9 @@ export default {
   getStoreList,
   createStore,
   updateStore,
+  getWeeklyStatistics,
+  getStoreComparisonStatistics,
+  checkPeakWarning,
+  exportStatisticsReport,
+  getMonthlyTrend,
 };

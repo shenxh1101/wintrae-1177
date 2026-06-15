@@ -11,4 +11,10 @@ router.get('/stores', operationController.getStoreList);
 router.post('/stores', operationController.createStore);
 router.put('/stores/:id', operationController.updateStore);
 
+router.get('/store/:storeId/statistics/weekly', operationController.getWeeklyStatistics);
+router.get('/statistics/comparison', operationController.getStoreComparisonStatistics);
+router.get('/store/:storeId/statistics/peak-warning', operationController.checkPeakWarning);
+router.get('/store/:storeId/statistics/export', operationController.exportStatisticsReport);
+router.get('/store/:storeId/statistics/monthly-trend', operationController.getMonthlyTrend);
+
 export default router;

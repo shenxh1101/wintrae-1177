@@ -5,6 +5,7 @@ export interface Order {
   id?: number;
   store_id: number;
   order_no: string;
+  external_order_no?: string;
   customer_name: string;
   customer_phone?: string;
   items?: unknown;
@@ -27,6 +28,9 @@ export interface Order {
 let insertStmt: Database.Statement | null = null;
 let findByIdStmt: Database.Statement | null = null;
 let findAllStmt: Database.Statement | null = null;
+let findByOrderNoStmt: Database.Statement | null = null;
+let findByExternalOrderNoStmt: Database.Statement | null = null;
+let findByStoreAndPickupNumberStmt: Database.Statement | null = null;
 let updateStmt: Database.Statement | null = null;
 let deleteStmt: Database.Statement | null = null;
 
@@ -34,12 +38,12 @@ function getInsertStmt(): Database.Statement {
   if (!insertStmt) {
     insertStmt = db.prepare(`
       INSERT INTO orders (
-        store_id, order_no, customer_name, customer_phone, items, amount, status,
+        store_id, order_no, external_order_no, customer_name, customer_phone, items, amount, status,
         priority, pickup_number, queue_position, estimated_wait_time, time_slot,
         callback_url
       )
       VALUES (
-        @store_id, @order_no, @customer_name, @customer_phone, @items, @amount, @status,
+        @store_id, @order_no, @external_order_no, @customer_name, @customer_phone, @items, @amount, @status,
         @priority, @pickup_number, @queue_position, @estimated_wait_time, @time_slot,
         @callback_url
       )
@@ -66,12 +70,40 @@ function getFindAllStmt(): Database.Statement {
   return findAllStmt;
 }
 
+function getFindByOrderNoStmt(): Database.Statement {
+  if (!findByOrderNoStmt) {
+    findByOrderNoStmt = db.prepare(`
+      SELECT * FROM orders WHERE order_no = ?
+    `);
+  }
+  return findByOrderNoStmt;
+}
+
+function getFindByExternalOrderNoStmt(): Database.Statement {
+  if (!findByExternalOrderNoStmt) {
+    findByExternalOrderNoStmt = db.prepare(`
+      SELECT * FROM orders WHERE store_id = ? AND external_order_no = ?
+    `);
+  }
+  return findByExternalOrderNoStmt;
+}
+
+function getFindByStoreAndPickupNumberStmt(): Database.Statement {
+  if (!findByStoreAndPickupNumberStmt) {
+    findByStoreAndPickupNumberStmt = db.prepare(`
+      SELECT * FROM orders WHERE store_id = ? AND pickup_number = ?
+    `);
+  }
+  return findByStoreAndPickupNumberStmt;
+}
+
 function getUpdateStmt(): Database.Statement {
   if (!updateStmt) {
     updateStmt = db.prepare(`
       UPDATE orders
       SET store_id = @store_id,
           order_no = @order_no,
+          external_order_no = @external_order_no,
           customer_name = @customer_name,
           customer_phone = @customer_phone,
           items = @items,
@@ -107,6 +139,7 @@ function create(order: Omit<Order, 'id' | 'created_at'>): Order {
   const result = getInsertStmt().run({
     store_id: order.store_id,
     order_no: order.order_no,
+    external_order_no: order.external_order_no || null,
     customer_name: order.customer_name,
     customer_phone: order.customer_phone || null,
     items: order.items ? JSON.stringify(order.items) : null,
@@ -131,6 +164,33 @@ function findById(id: number): Order | undefined {
   return row;
 }
 
+function findByOrderNo(orderNo: string): Order | undefined {
+  const row = getFindByOrderNoStmt().get(orderNo) as Order | undefined;
+  if (row) {
+    if (row.items) row.items = JSON.parse(row.items as unknown as string);
+    if (row.time_slot) row.time_slot = JSON.parse(row.time_slot as unknown as string);
+  }
+  return row;
+}
+
+function findByExternalOrderNo(storeId: number, externalOrderNo: string): Order | undefined {
+  const row = getFindByExternalOrderNoStmt().get(storeId, externalOrderNo) as Order | undefined;
+  if (row) {
+    if (row.items) row.items = JSON.parse(row.items as unknown as string);
+    if (row.time_slot) row.time_slot = JSON.parse(row.time_slot as unknown as string);
+  }
+  return row;
+}
+
+function findByStoreAndPickupNumber(storeId: number, pickupNumber: string): Order | undefined {
+  const row = getFindByStoreAndPickupNumberStmt().get(storeId, pickupNumber) as Order | undefined;
+  if (row) {
+    if (row.items) row.items = JSON.parse(row.items as unknown as string);
+    if (row.time_slot) row.time_slot = JSON.parse(row.time_slot as unknown as string);
+  }
+  return row;
+}
+
 function findAll(): Order[] {
   const rows = getFindAllStmt().all() as Order[];
   return rows.map(row => {
@@ -148,6 +208,7 @@ function update(id: number, order: Partial<Omit<Order, 'id' | 'created_at'>>): O
     id,
     store_id: order.store_id ?? existing.store_id,
     order_no: order.order_no ?? existing.order_no,
+    external_order_no: order.external_order_no ?? existing.external_order_no ?? null,
     customer_name: order.customer_name ?? existing.customer_name,
     customer_phone: order.customer_phone ?? existing.customer_phone ?? null,
     items: order.items !== undefined
@@ -178,5 +239,5 @@ function remove(id: number): boolean {
   return result.changes > 0;
 }
 
-export { create, findById, findAll, update, remove };
-export default { create, findById, findAll, update, remove };
+export { create, findById, findAll, findByOrderNo, findByExternalOrderNo, findByStoreAndPickupNumber, update, remove };
+export default { create, findById, findAll, findByOrderNo, findByExternalOrderNo, findByStoreAndPickupNumber, update, remove };

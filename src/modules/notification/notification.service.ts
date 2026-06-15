@@ -1,7 +1,8 @@
 import Database from 'better-sqlite3';
 import axios from 'axios';
-import { NotificationType } from '../../types';
+import { NotificationType, NotificationChannel, NotificationFilterParams, CallbackLogResponse, PaginationResponse } from '../../types';
 import NotificationModel, { NotificationLog } from '../../models/NotificationModel';
+import CallbackLogModel, { CallbackLog } from '../../models/CallbackLogModel';
 import OrderModel from '../../models/OrderModel';
 import StoreModel from '../../models/StoreModel';
 import { logger } from '../../utils/logger';
@@ -81,11 +82,17 @@ function generateMessage(
 async function sendNotification(
   orderId: number,
   type: NotificationType,
-  data?: Record<string, unknown>
+  data?: Record<string, unknown>,
+  channel: NotificationChannel = 'in_app'
 ): Promise<NotificationLog> {
   const order = OrderModel.findById(orderId);
   if (!order) {
     throw new Error(`Order not found: ${orderId}`);
+  }
+
+  const validChannels: NotificationChannel[] = ['sms', 'in_app', 'email'];
+  if (!validChannels.includes(channel)) {
+    throw new Error(`Invalid channel: ${channel}`);
   }
 
   const store = StoreModel.findById(order.store_id as number);
@@ -99,19 +106,22 @@ async function sendNotification(
   const content = generateMessage(type, messageData);
 
   const log = NotificationModel.create({
+    store_id: order.store_id ?? null,
     order_id: orderId,
     type,
+    channel,
     content,
     recipient: order.customer_phone,
     status: 'pending',
   });
 
-  logger.info('Sending notification', { orderId, type, content });
+  logger.info('Sending notification', { orderId, type, channel, content });
 
   if (order.callback_url) {
     const callbackData = {
       orderId,
       type,
+      channel,
       content,
       data,
       timestamp: new Date().toISOString(),
@@ -191,6 +201,225 @@ async function sendCallback(url: string, data: Record<string, unknown>): Promise
   return false;
 }
 
+async function sendNotificationWithCallback(
+  orderId: number,
+  type: NotificationType,
+  data?: Record<string, unknown>,
+  channel: NotificationChannel = 'in_app'
+): Promise<NotificationLog> {
+  const order = OrderModel.findById(orderId);
+  if (!order) {
+    throw new Error(`Order not found: ${orderId}`);
+  }
+
+  const validChannels: NotificationChannel[] = ['sms', 'in_app', 'email'];
+  if (!validChannels.includes(channel)) {
+    throw new Error(`Invalid channel: ${channel}`);
+  }
+
+  const store = StoreModel.findById(order.store_id as number);
+  const messageData = {
+    pickupNumber: order.pickup_number,
+    storeName: store?.name,
+    newTimeSlot: data?.newTimeSlot as string,
+    reason: data?.reason as string,
+  };
+
+  const content = generateMessage(type, messageData);
+
+  const log = NotificationModel.create({
+    store_id: order.store_id ?? null,
+    order_id: orderId,
+    type,
+    channel,
+    content,
+    recipient: order.customer_phone,
+    status: 'pending',
+  });
+
+  logger.info('Sending notification with callback', { orderId, type, channel, content });
+
+  if (order.callback_url) {
+    const callbackData = {
+      orderId,
+      type,
+      channel,
+      content,
+      data,
+      timestamp: new Date().toISOString(),
+    };
+
+    const callbackLog = CallbackLogModel.create({
+      store_id: order.store_id ?? undefined,
+      order_id: orderId,
+      url: order.callback_url,
+      payload: JSON.stringify(callbackData),
+      status: 'pending',
+      retry_count: 0,
+    });
+
+    try {
+      const response = await axios.post(order.callback_url, callbackData, { timeout: 5000 });
+      CallbackLogModel.update(callbackLog.id as number, {
+        status: 'success',
+        http_status: response.status,
+        completed_at: new Date().toISOString(),
+      });
+      NotificationModel.update(log.id as number, { status: 'sent' });
+      log.status = 'sent';
+      logger.info('Notification callback sent successfully', { orderId, callbackLogId: callbackLog.id });
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      const nextRetryAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      CallbackLogModel.update(callbackLog.id as number, {
+        status: 'failed',
+        retry_count: 1,
+        error_message: errorMessage,
+        next_retry_at: nextRetryAt,
+      });
+      NotificationModel.update(log.id as number, {
+        status: 'failed',
+        error_message: errorMessage,
+      });
+      log.status = 'failed';
+      logger.error('Notification callback failed', {
+        orderId,
+        callbackLogId: callbackLog.id,
+        error: errorMessage,
+      });
+    }
+  } else {
+    NotificationModel.update(log.id as number, { status: 'sent' });
+    log.status = 'sent';
+  }
+
+  return log;
+}
+
+async function retryFailedCallbacks(): Promise<{ success: number; failed: number; total: number }> {
+  const pendingCallbacks = CallbackLogModel.findPendingForRetry();
+  let successCount = 0;
+  let failedCount = 0;
+
+  logger.info('Starting retry for failed callbacks', { total: pendingCallbacks.length });
+
+  for (const callbackLog of pendingCallbacks) {
+    if (callbackLog.retry_count && callbackLog.retry_count >= 3) {
+      continue;
+    }
+
+    const newRetryCount = (callbackLog.retry_count || 0) + 1;
+
+    try {
+      let payload: Record<string, unknown> = {};
+      if (callbackLog.payload) {
+        try {
+          payload = JSON.parse(callbackLog.payload);
+        } catch (parseErr) {
+          logger.warn('Failed to parse callback payload', { callbackLogId: callbackLog.id });
+        }
+      }
+
+      const response = await axios.post(callbackLog.url, payload, { timeout: 5000 });
+      CallbackLogModel.update(callbackLog.id as number, {
+        status: 'success',
+        http_status: response.status,
+        retry_count: newRetryCount,
+        completed_at: new Date().toISOString(),
+        next_retry_at: undefined,
+        error_message: undefined,
+      });
+      successCount++;
+      logger.info('Callback retry succeeded', { callbackLogId: callbackLog.id, attempt: newRetryCount });
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      const nextRetryAt = newRetryCount < 3
+        ? new Date(Date.now() + 5 * 60 * 1000).toISOString()
+        : undefined;
+
+      CallbackLogModel.update(callbackLog.id as number, {
+        status: 'failed',
+        retry_count: newRetryCount,
+        error_message: errorMessage,
+        next_retry_at: nextRetryAt,
+      });
+      failedCount++;
+      logger.warn('Callback retry failed', {
+        callbackLogId: callbackLog.id,
+        attempt: newRetryCount,
+        error: errorMessage,
+      });
+    }
+  }
+
+  logger.info('Callback retry completed', {
+    total: pendingCallbacks.length,
+    success: successCount,
+    failed: failedCount,
+  });
+
+  return {
+    total: pendingCallbacks.length,
+    success: successCount,
+    failed: failedCount,
+  };
+}
+
+function getCallbackLogs(
+  storeId: number,
+  page = 1,
+  pageSize = 20
+): PaginationResponse<CallbackLogResponse> {
+  const offset = (page - 1) * pageSize;
+  const logs = CallbackLogModel.findByStoreId(storeId, pageSize, offset);
+  const total = CallbackLogModel.countByStoreId(storeId);
+  const totalPages = Math.ceil(total / pageSize);
+
+  const data: CallbackLogResponse[] = logs.map((log: CallbackLog) => ({
+    id: log.id as number,
+    storeId: log.store_id,
+    orderId: log.order_id,
+    url: log.url,
+    payload: log.payload,
+    status: log.status || 'pending',
+    httpStatus: log.http_status,
+    retryCount: log.retry_count || 0,
+    nextRetryAt: log.next_retry_at,
+    errorMessage: log.error_message,
+    createdAt: log.created_at || '',
+    completedAt: log.completed_at,
+  }));
+
+  return {
+    data,
+    total,
+    page,
+    pageSize,
+    totalPages,
+  };
+}
+
+function filterNotifications(params: NotificationFilterParams): NotificationLog[] {
+  const { storeId, startDate, endDate, channel, type, status, limit = 100 } = params;
+
+  const validStart = startDate || '1970-01-01';
+  const validEnd = endDate || new Date().toISOString().split('T')[0];
+
+  let notifications = NotificationModel.findByStoreIdAndDateRange(storeId, validStart, validEnd, limit, 0);
+
+  if (channel) {
+    notifications = notifications.filter((n: NotificationLog) => n.channel === channel);
+  }
+  if (type) {
+    notifications = notifications.filter((n: NotificationLog) => n.type === type);
+  }
+  if (status) {
+    notifications = notifications.filter((n: NotificationLog) => n.status === status);
+  }
+
+  return notifications;
+}
+
 function getNotificationHistory(orderId: number, limit = 50): NotificationLog[] {
   return getFindByOrderIdStmt().all(orderId, limit) as NotificationLog[];
 }
@@ -204,6 +433,10 @@ function getStoreNotifications(storeId: number, date?: string): NotificationLog[
 
 export {
   sendNotification,
+  sendNotificationWithCallback,
+  retryFailedCallbacks,
+  getCallbackLogs,
+  filterNotifications,
   notifyAlmostThere,
   notifyYourTurn,
   notifyRescheduled,
@@ -217,6 +450,10 @@ export {
 
 export default {
   sendNotification,
+  sendNotificationWithCallback,
+  retryFailedCallbacks,
+  getCallbackLogs,
+  filterNotifications,
   notifyAlmostThere,
   notifyYourTurn,
   notifyRescheduled,
